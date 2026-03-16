@@ -295,7 +295,7 @@ func (ctx *httpContext) OnHttpRequestHeaders(numHeaders int, endOfStream bool) t
 		proxywasm.LogDebugf("Failed to get the :authority pseudo-header: %v", err)
 		propHostRaw, propHostErr := proxywasm.GetProperty([]string{"request", "host"})
 		if propHostErr != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to get :authority pseudo-header or host property: %v", propHostErr))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to get :authority pseudo-header or host property: %v", propHostErr))
 		}
 		authority = string(propHostRaw)
 	}
@@ -316,7 +316,7 @@ func (ctx *httpContext) OnHttpRequestHeaders(numHeaders int, endOfStream bool) t
 			ctx.metricLabelsKV = append(ctx.metricLabelsKV, "authority", authority)
 		}
 	} else {
-		return ctx.handleWAFError(fmt.Sprintf("Failed to resolve WAF for authority %q: %v", authority, resolveWAFErr))
+		return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to resolve WAF for authority %q: %v", authority, resolveWAFErr))
 	}
 
 	tx := ctx.tx
@@ -341,7 +341,7 @@ func (ctx *httpContext) OnHttpRequestHeaders(numHeaders int, endOfStream bool) t
 			Msg("Failed to get :method")
 		propMethodRaw, propMethodErr := proxywasm.GetProperty([]string{"request", "method"})
 		if propMethodErr != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to get :method header or method property: %v", propMethodErr))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to get :method header or method property: %v", propMethodErr))
 		}
 		method = string(propMethodRaw)
 	}
@@ -360,7 +360,7 @@ func (ctx *httpContext) OnHttpRequestHeaders(numHeaders int, endOfStream bool) t
 				Msg("Failed to get :path")
 			propPathRaw, propPathErr := proxywasm.GetProperty([]string{"request", "path"})
 			if propPathErr != nil {
-				return ctx.handleWAFError(fmt.Sprintf("Failed to get :path header or path property: %v", propPathErr))
+				return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to get :path header or path property: %v", propPathErr))
 			}
 			uri = string(propPathRaw)
 		}
@@ -379,7 +379,7 @@ func (ctx *httpContext) OnHttpRequestHeaders(numHeaders int, endOfStream bool) t
 
 	hs, err := proxywasm.GetHttpRequestHeaders()
 	if err != nil {
-		return ctx.handleWAFError(fmt.Sprintf("Failed to get request headers: %v", err))
+		return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to get request headers: %v", err))
 	}
 
 	for _, h := range hs {
@@ -425,7 +425,7 @@ func (ctx *httpContext) OnHttpRequestBody(bodySize int, endOfStream bool) types.
 		ctx.processedRequestBody = true
 		interruption, err := tx.ProcessRequestBody()
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to process request body: %v", err))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to process request body: %v", err))
 		}
 
 		if interruption != nil {
@@ -441,7 +441,7 @@ func (ctx *httpContext) OnHttpRequestBody(bodySize int, endOfStream bool) types.
 	if chunkSize > 0 {
 		bodyChunk, err := proxywasm.GetHttpRequestBody(ctx.bodyReadIndex, chunkSize)
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to read request body at index %d (size=%d, chunk=%d): %v",
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to read request body at index %d (size=%d, chunk=%d): %v",
 				ctx.bodyReadIndex, bodySize, chunkSize, err))
 		}
 		readchunkSize := len(bodyChunk)
@@ -450,7 +450,7 @@ func (ctx *httpContext) OnHttpRequestBody(bodySize int, endOfStream bool) types.
 		}
 		interruption, writtenBytes, err := tx.WriteRequestBody(bodyChunk)
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to write request body: %v", err))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to write request body: %v", err))
 		}
 		if interruption != nil {
 			return ctx.handleInterruption(interruptionPhaseHttpRequestBody, interruption)
@@ -473,7 +473,7 @@ func (ctx *httpContext) OnHttpRequestBody(bodySize int, endOfStream bool) types.
 		ctx.bodyReadIndex = 0 // cleaning for further usage
 		interruption, err := tx.ProcessRequestBody()
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to process request body (end of stream): %v", err))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to process request body (end of stream): %v", err))
 		}
 		if interruption != nil {
 			return ctx.handleInterruption(interruptionPhaseHttpRequestBody, interruption)
@@ -526,7 +526,7 @@ func (ctx *httpContext) OnHttpResponseHeaders(numHeaders int, endOfStream bool) 
 		ctx.processedRequestBody = true
 		interruption, err := tx.ProcessRequestBody()
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to process request body in response headers phase: %v", err))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to process request body in response headers phase: %v", err))
 		}
 		if interruption != nil {
 			return ctx.handleInterruption(interruptionPhaseHttpResponseHeaders, interruption)
@@ -540,7 +540,7 @@ func (ctx *httpContext) OnHttpResponseHeaders(numHeaders int, endOfStream bool) 
 			Msg("Failed to get :status")
 		propCodeRaw, propCodeErr := proxywasm.GetProperty([]string{"response", "code"})
 		if propCodeErr != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to get :status header or code property: %v", propCodeErr))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to get :status header or code property: %v", propCodeErr))
 		}
 		status = string(propCodeRaw)
 	}
@@ -551,7 +551,7 @@ func (ctx *httpContext) OnHttpResponseHeaders(numHeaders int, endOfStream bool) 
 
 	hs, err := proxywasm.GetHttpResponseHeaders()
 	if err != nil {
-		return ctx.handleWAFError(fmt.Sprintf("Failed to get response headers: %v", err))
+		return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to get response headers: %v", err))
 	}
 
 	for _, h := range hs {
@@ -606,7 +606,7 @@ func (ctx *httpContext) OnHttpResponseBody(bodySize int, endOfStream bool) types
 		if !ctx.processedResponseBody {
 			interruption, err := tx.ProcessResponseBody()
 			if err != nil {
-				return ctx.handleWAFError(fmt.Sprintf("Failed to process response body: %v", err))
+				return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to process response body: %v", err))
 			}
 			ctx.processedResponseBody = true
 			if interruption != nil {
@@ -623,7 +623,7 @@ func (ctx *httpContext) OnHttpResponseBody(bodySize int, endOfStream bool) types
 	if chunkSize > 0 {
 		bodyChunk, err := proxywasm.GetHttpResponseBody(ctx.bodyReadIndex, chunkSize)
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to read response body at index %d (size=%d, chunk=%d): %v",
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to read response body at index %d (size=%d, chunk=%d): %v",
 				ctx.bodyReadIndex, bodySize, chunkSize, err))
 		}
 
@@ -633,7 +633,7 @@ func (ctx *httpContext) OnHttpResponseBody(bodySize int, endOfStream bool) types
 		}
 		interruption, writtenBytes, err := tx.WriteResponseBody(bodyChunk)
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to write response body: %v", err))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to write response body: %v", err))
 		}
 		// bodyReadIndex has to be updated before evaluating the interruption
 		// it is internally needed to replace the full body if the transaction is interrupted
@@ -657,7 +657,7 @@ func (ctx *httpContext) OnHttpResponseBody(bodySize int, endOfStream bool) types
 		ctx.processedResponseBody = true
 		interruption, err := tx.ProcessResponseBody()
 		if err != nil {
-			return ctx.handleWAFError(fmt.Sprintf("Failed to process response body (end of stream): %v", err))
+			return ctx.handleInternalEngineFailurePolicy(fmt.Sprintf("Failed to process response body (end of stream): %v", err))
 		}
 		if interruption != nil {
 			return ctx.handleInterruption(interruptionPhaseHttpResponseBody, interruption)
