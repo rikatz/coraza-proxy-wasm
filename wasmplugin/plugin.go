@@ -17,8 +17,8 @@ import (
 	"github.com/corazawaf/coraza/v3"
 	"github.com/corazawaf/coraza/v3/debuglog"
 	ctypes "github.com/corazawaf/coraza/v3/types"
-	"github.com/tetratelabs/proxy-wasm-go-sdk/proxywasm"
-	"github.com/tetratelabs/proxy-wasm-go-sdk/proxywasm/types"
+	"github.com/proxy-wasm/proxy-wasm-go-sdk/proxywasm"
+	"github.com/proxy-wasm/proxy-wasm-go-sdk/proxywasm/types"
 )
 
 type vmContext struct {
@@ -29,6 +29,12 @@ type vmContext struct {
 
 func NewVMContext() types.VMContext {
 	return &vmContext{}
+}
+
+func (*vmContext) OnVMStart(vmConfigurationSize int) types.OnVMStartStatus {
+	// Safe to make host calls, log, and launch goroutines here
+	proxywasm.LogInfo("Coraza WAF VM started successfully")
+	return types.OnVMStartStatusOK
 }
 
 func (*vmContext) NewPluginContext(contextID uint32) types.PluginContext {

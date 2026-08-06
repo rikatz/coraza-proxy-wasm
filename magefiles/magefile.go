@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -188,8 +189,6 @@ func Build() error {
 	}
 
 	buildTags := []string{
-		"custommalloc",     // https://github.com/wasilibs/nottinygc#usage
-		"nottinygc_envoy",  // https://github.com/wasilibs/nottinygc#using-with-envoy
 		"no_fs_access",     // https://github.com/corazawaf/coraza#build-tags
 		"memoize_builders", // https://github.com/corazawaf/coraza#build-tags
 	}
@@ -218,8 +217,9 @@ func Build() error {
 
 	buildArgs := []string{
 		"build",
-		"-gc=custom",
+		"-gc=precise",
 		"-opt=2",
+		"-no-debug",
 		"-o", filepath.Join("build", "mainraw.wasm"),
 		"-scheduler=none",
 		"-target=wasip1",
@@ -289,13 +289,67 @@ func patchWasm(inPath, outPath string, initialPages int) error {
 
 	mod.MemorySection.Min = uint32(initialPages)
 
-	for _, imp := range mod.ImportSection {
+	for idx, imp := range mod.ImportSection {
 		switch {
+		// 1. Fix your legacy filestat overrides
 		case imp.Name == "fd_filestat_get":
 			imp.Name = "fd_fdstat_get"
 		case imp.Name == "path_filestat_get":
+			// Remap to sock_send which shares the same type signature
+			// (i32, i32, i32, i32, i32) -> i32 and is a WASI function
+			// Envoy provides (not a restricted proxy-wasm callback).
+			// Calls during _start will return a WASI error code harmlessly.
+			imp.Name = "sock_send"
+
+		case imp.Name == "fd_filestat_set_size":
 			imp.Module = "env"
-			imp.Name = "proxy_get_header_map_value"
+			imp.Name = "proxy_record_metric"
+
+		// 3. Fix path_link using the type-padd and body-wipe technique
+		case imp.Name == "path_link":
+			// Step A: Append a new 6-parameter type signature to the TypeSection
+			// to match Envoy's legacy 6-parameter path_link host export
+			mod.TypeSection = append(mod.TypeSection, &wasm.FunctionType{
+				Params:  []wasm.ValueType{wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32},
+				Results: []wasm.ValueType{wasm.ValueTypeI32},
+			})
+			// Point this import to our new 6-parameter signature
+			imp.DescFunc = uint32(len(mod.TypeSection) - 1)
+
+			// Step B: Neutralize the call-site in the bytecode to pass validation.
+			// The Wasm opcode for a function call is 0x10 followed by the LEB128 import index.
+			// Since path_link is an early import, its index is < 128, meaning its byte match is exactly 1 byte.
+			callOpcodeMatch := []byte{0x10, byte(idx)}
+
+			for i := range mod.CodeSection {
+				if bytes.Contains(mod.CodeSection[i].Body, callOpcodeMatch) {
+					// Wipe out the entire function body that calls path_link.
+					// Replace it with: i32.const 76 (WASI ENOTCAPABLE error); end
+					// Opcodes: 0x41 (i32.const), 0x4C (76), 0x0B (end)
+					mod.CodeSection[i].Body = []byte{0x41, 0x4C, 0x0B}
+				}
+			}
+		case imp.Name == "path_symlink":
+			// Step A: Append a new 4-parameter type signature to match Envoy's host export
+			// (want: 5 params, host exports: 4 params)
+			mod.TypeSection = append(mod.TypeSection, &wasm.FunctionType{
+				Params:  []wasm.ValueType{wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32, wasm.ValueTypeI32},
+				Results: []wasm.ValueType{wasm.ValueTypeI32},
+			})
+			// Point this import to our new 4-parameter signature
+			imp.DescFunc = uint32(len(mod.TypeSection) - 1)
+
+			// Step B: Neutralize the call-site inside the Go runtime code section
+			callOpcodeMatch := []byte{0x10, byte(idx)}
+
+			for i := range mod.CodeSection {
+				if bytes.Contains(mod.CodeSection[i].Body, callOpcodeMatch) {
+					// Overwrite the entire internal Go wrapper body.
+					// Replace with: i32.const 76 (WASI ENOTCAPABLE); end
+					// Opcodes: 0x41 (i32.const), 0x4C (76), 0x0B (end)
+					mod.CodeSection[i].Body = []byte{0x41, 0x4C, 0x0B}
+				}
+			}
 		}
 	}
 
