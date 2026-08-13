@@ -48,7 +48,7 @@ func matchedRuleForInterruption(rules []ctypes.MatchedRule, ruleID int) ctypes.M
 }
 
 func (ctx *httpContext) logBlockedRequest(phase interruptionPhase, interruption *ctypes.Interruption) {
-	if !ctx.metricsMode.usesContractMetrics() || ctx.tx == nil || interruption == nil {
+	if ctx.tx == nil || interruption == nil {
 		return
 	}
 
@@ -80,14 +80,15 @@ func (ctx *httpContext) logBlockedRequest(phase interruptionPhase, interruption 
 			entry.ClientIP = matched.ClientIPAddress()
 		}
 	}
-	setWAFAccessLogFilterState(interruption.RuleID, entry.Category)
 
 	payload, err := json.Marshal(entry)
 	if err != nil {
 		proxywasm.LogWarnf("failed to marshal blocked request log: %v", err)
 		return
 	}
-	// LogWarn so structured block events appear when Envoy proxyLogLevel is warning
-	// (the default on Istio Gateway pods). LogInfo is filtered out in that case.
-	proxywasm.LogWarn(string(payload))
+
+	err = proxywasm.SetProperty([]string{"io.coraza.waf.data"}, payload)
+	if err != nil {
+		proxywasm.LogCriticalf("an error happened setting the log property : %s", err)
+	}
 }
