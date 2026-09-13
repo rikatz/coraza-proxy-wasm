@@ -362,29 +362,32 @@ func TestParsePluginConfiguration(t *testing.T) {
 
 func TestWAFMap(t *testing.T) {
 	w, _ := coraza.NewWAF(coraza.NewWAFConfig())
+	managed := newManagedWAF(w)
 
 	wm := newWAFMap(1)
-	err := wm.put("foo", w)
+	err := wm.put("foo", managed)
 	require.NoError(t, err)
 
 	t.Run("get unexisting WAF with no default", func(t *testing.T) {
-		_, _, err := wm.getWAFOrDefault("bar")
+		_, _, err := wm.acquire("bar")
 		require.Error(t, err)
 	})
 
-	wm.setDefaultWAF(w)
+	wm.setDefaultWAF(managed)
 
 	t.Run("get existing WAF", func(t *testing.T) {
-		expecteWAF, isDefault, err := wm.getWAFOrDefault("foo")
+		expecteWAF, isDefault, err := wm.acquire("foo")
 		require.NotNil(t, expecteWAF)
 		require.False(t, isDefault)
 		require.NoError(t, err)
+		wm.release(expecteWAF)
 	})
 
 	t.Run("get unexisting WAF", func(t *testing.T) {
-		expecteWAF, isDefault, err := wm.getWAFOrDefault("bar")
+		expecteWAF, isDefault, err := wm.acquire("bar")
 		require.NotNil(t, expecteWAF)
 		require.True(t, isDefault)
 		require.NoError(t, err)
+		wm.release(expecteWAF)
 	})
 }

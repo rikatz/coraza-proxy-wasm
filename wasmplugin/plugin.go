@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/corazawaf/coraza/v3"
 	"github.com/corazawaf/coraza/v3/debuglog"
+	"github.com/corazawaf/coraza/v3/experimental"
 	ctypes "github.com/corazawaf/coraza/v3/types"
 	"github.com/tetratelabs/proxy-wasm-go-sdk/proxywasm"
 	"github.com/tetratelabs/proxy-wasm-go-sdk/proxywasm/types"
@@ -39,42 +41,149 @@ func (*vmContext) NewPluginContext(contextID uint32) types.PluginContext {
 }
 
 type wafMap struct {
-	kv         map[string]coraza.WAF
-	defaultWAF coraza.WAF
+	mu         sync.Mutex
+	kv         map[string]*managedWAF
+	defaultWAF *managedWAF
+}
+
+type managedWAF struct {
+	waf     coraza.WAF
+	close   func() error
+	active  int
+	retired bool
+	closed  bool
+}
+
+func newManagedWAF(waf coraza.WAF) *managedWAF {
+	managed := &managedWAF{waf: waf}
+	managed.close = func() error {
+		closer, ok := waf.(experimental.WAFCloser)
+		if !ok {
+			return nil
+		}
+		return closer.Close()
+	}
+	return managed
 }
 
 func newWAFMap(capacity int) wafMap {
 	return wafMap{
-		kv: make(map[string]coraza.WAF, capacity),
+		kv: make(map[string]*managedWAF, capacity),
 	}
 }
 
-func (m *wafMap) put(key string, waf coraza.WAF) error {
+func (m *wafMap) put(key string, waf *managedWAF) error {
 	if len(key) == 0 {
 		return errors.New("empty WAF key")
 	}
+	if waf == nil || waf.waf == nil {
+		return errors.New("nil WAF")
+	}
 
+	m.mu.Lock()
 	m.kv[key] = waf
+	m.mu.Unlock()
 	return nil
 }
 
-func (m *wafMap) setDefaultWAF(w coraza.WAF) {
-	if w == nil {
+func (m *wafMap) setDefaultWAF(waf *managedWAF) {
+	if waf == nil || waf.waf == nil {
 		panic("nil WAF set as default")
 	}
-	m.defaultWAF = w
+
+	m.mu.Lock()
+	old := m.defaultWAF
+	m.defaultWAF = waf
+	stillMapped := false
+	for _, mapped := range m.kv {
+		if mapped == old {
+			stillMapped = true
+			break
+		}
+	}
+	m.mu.Unlock()
+	if old != nil && old != waf && !stillMapped {
+		m.retire(old)
+	}
 }
 
-func (m *wafMap) getWAFOrDefault(key string) (coraza.WAF, bool, error) {
-	if w, ok := m.kv[key]; ok {
-		return w, false, nil
+func (m *wafMap) acquire(key string) (*managedWAF, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if waf, ok := m.kv[key]; ok {
+		waf.active++
+		return waf, false, nil
 	}
 
 	if m.defaultWAF == nil {
 		return nil, false, errors.New("no default WAF")
 	}
 
+	m.defaultWAF.active++
 	return m.defaultWAF, true, nil
+}
+
+func (m *wafMap) release(waf *managedWAF) {
+	if waf == nil {
+		return
+	}
+
+	m.mu.Lock()
+	if waf.active > 0 {
+		waf.active--
+	}
+	shouldClose := waf.retired && waf.active == 0 && !waf.closed
+	if shouldClose {
+		waf.closed = true
+	}
+	m.mu.Unlock()
+
+	if shouldClose {
+		closeWAF(waf)
+	}
+}
+
+func (m *wafMap) retire(waf *managedWAF) {
+	m.mu.Lock()
+	if waf.retired {
+		m.mu.Unlock()
+		return
+	}
+	waf.retired = true
+	shouldClose := waf.active == 0 && !waf.closed
+	if shouldClose {
+		waf.closed = true
+	}
+	m.mu.Unlock()
+
+	if shouldClose {
+		closeWAF(waf)
+	}
+}
+
+func (m *wafMap) retireAll() {
+	m.mu.Lock()
+	unique := make(map[*managedWAF]struct{}, len(m.kv)+1)
+	for _, waf := range m.kv {
+		unique[waf] = struct{}{}
+	}
+	if m.defaultWAF != nil {
+		unique[m.defaultWAF] = struct{}{}
+	}
+	m.kv = nil
+	m.defaultWAF = nil
+	m.mu.Unlock()
+
+	for waf := range unique {
+		m.retire(waf)
+	}
+}
+
+func closeWAF(waf *managedWAF) {
+	if err := waf.close(); err != nil {
+		proxywasm.LogCriticalf("Failed to close WAF: %v", err)
+	}
 }
 
 type corazaPlugin struct {
@@ -199,15 +308,16 @@ func (ctx *corazaPlugin) OnPluginStart(pluginConfigurationSize int) types.OnPlug
 			return types.OnPluginStartStatusFailed
 		}
 
+		managedWAF := newManagedWAF(waf)
 		if len(authorities) == 0 {
 			// if no authorities are associated directly with this WAF
 			// but we still initialize it, it means this is the default
 			// one.
-			perAuthorityWAFs.setDefaultWAF(waf)
+			perAuthorityWAFs.setDefaultWAF(managedWAF)
 		}
 
 		for _, authority := range authorities {
-			err = perAuthorityWAFs.put(authority, waf)
+			err = perAuthorityWAFs.put(authority, managedWAF)
 			if err != nil {
 				proxywasm.LogCriticalf("Failed to register authority WAF: %v", err)
 				return types.OnPluginStartStatusFailed
@@ -241,10 +351,15 @@ func (ctx *corazaPlugin) NewHttpContext(contextID uint32) types.HttpContext {
 		contextID:             contextID,
 		metrics:               ctx.metrics,
 		metricLabelsKV:        append([]string(nil), ctx.metricLabelsKV...),
-		perAuthorityWAFs:      ctx.perAuthorityWAFs,
+		perAuthorityWAFs:      &ctx.perAuthorityWAFs,
 		failurePolicy:         ctx.failurePolicy,
 		enableFilterStateLogs: ctx.enableFilterStateLogs,
 	}
+}
+
+func (ctx *corazaPlugin) OnPluginDone() bool {
+	ctx.perAuthorityWAFs.retireAll()
+	return true
 }
 
 type interruptionPhase int8
@@ -281,7 +396,8 @@ type httpContext struct {
 	// so that we don't need to reimplement all the methods.
 	types.DefaultHttpContext
 	contextID                uint32
-	perAuthorityWAFs         wafMap
+	perAuthorityWAFs         *wafMap
+	waf                      *managedWAF
 	tx                       ctypes.Transaction
 	httpProtocol             string
 	processedRequestBody     bool
@@ -310,8 +426,9 @@ func (ctx *httpContext) OnHttpRequestHeaders(numHeaders int, endOfStream bool) t
 		}
 		authority = string(propHostRaw)
 	}
-	if waf, isDefault, resolveWAFErr := ctx.perAuthorityWAFs.getWAFOrDefault(authority); resolveWAFErr == nil {
-		ctx.tx = waf.NewTransaction()
+	if waf, isDefault, resolveWAFErr := ctx.perAuthorityWAFs.acquire(authority); resolveWAFErr == nil {
+		ctx.waf = waf
+		ctx.tx = waf.waf.NewTransaction()
 
 		logFields := []debuglog.ContextField{debuglog.Uint("context_id", uint(ctx.contextID))}
 		if !isDefault {
@@ -689,6 +806,9 @@ func (ctx *httpContext) OnHttpResponseTrailers(numTrailers int) types.Action {
 func (ctx *httpContext) OnHttpStreamDone() {
 	defer logTime("OnHttpStreamDone", currentTime())
 	tx := ctx.tx
+	waf := ctx.waf
+	ctx.tx = nil
+	ctx.waf = nil
 
 	if tx != nil {
 		if !tx.IsRuleEngineOff() && !ctx.interruptedAt.isInterrupted() {
@@ -712,15 +832,16 @@ func (ctx *httpContext) OnHttpStreamDone() {
 
 		// ProcessLogging is still called even if RuleEngine is off for potential logs generated before the engine is turned off.
 		// Internally, if the engine is off, no log phase rules are evaluated
-		ctx.tx.ProcessLogging()
+		tx.ProcessLogging()
 
-		err := ctx.tx.Close()
+		err := tx.Close()
 		if err != nil {
 			ctx.logger.Error().Err(err).Msg("Failed to close transaction")
 		}
 		ctx.logger.Info().Msg("Finished")
 		logMemStats()
 	}
+	ctx.perAuthorityWAFs.release(waf)
 }
 
 const noGRPCStream int32 = -1
@@ -1101,7 +1222,7 @@ func (ctx *corazaPlugin) onRuleSetCacheServerResponse(numHeaders, bodySize, numT
 		return
 	}
 
-	ctx.perAuthorityWAFs.setDefaultWAF(waf)
+	ctx.perAuthorityWAFs.setDefaultWAF(newManagedWAF(waf))
 	ctx.currentRuleSetUUID = rulesResp.UUID
 
 	proxywasm.LogCriticalf("Successfully loaded and activated WAF configuration (UUID: %s, %d bytes) from the ruleset cache server", rulesResp.UUID, len(rulesResp.Rules))

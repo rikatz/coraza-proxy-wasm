@@ -188,10 +188,9 @@ func Build() error {
 	}
 
 	buildTags := []string{
-		"custommalloc",     // https://github.com/wasilibs/nottinygc#usage
-		"nottinygc_envoy",  // https://github.com/wasilibs/nottinygc#using-with-envoy
-		"no_fs_access",     // https://github.com/corazawaf/coraza#build-tags
-		"memoize_builders", // https://github.com/corazawaf/coraza#build-tags
+		"custommalloc",    // https://github.com/wasilibs/nottinygc#usage
+		"nottinygc_envoy", // https://github.com/wasilibs/nottinygc#using-with-envoy
+		"no_fs_access",    // https://github.com/corazawaf/coraza#build-tags
 	}
 	// By default multiphase evaluation is enabled
 	if os.Getenv("MULTIPHASE_EVAL") != "false" {
