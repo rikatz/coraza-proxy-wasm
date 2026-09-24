@@ -10,15 +10,14 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/corazawaf/coraza/v3"
 	"github.com/corazawaf/coraza/v3/debuglog"
 	ctypes "github.com/corazawaf/coraza/v3/types"
-	"github.com/tetratelabs/proxy-wasm-go-sdk/proxywasm"
-	"github.com/tetratelabs/proxy-wasm-go-sdk/proxywasm/types"
+	"github.com/proxy-wasm/proxy-wasm-go-sdk/proxywasm"
+	"github.com/proxy-wasm/proxy-wasm-go-sdk/proxywasm/types"
 )
 
 type vmContext struct {
@@ -299,7 +298,7 @@ func (ctx *httpContext) OnHttpRequestHeaders(numHeaders int, endOfStream bool) t
 	}
 
 	uri := ""
-	if method == http.MethodConnect { // CONNECT requests does not have a path, see https://httpwg.org/specs/rfc9110#CONNECT
+	if method == "CONNECT" { // CONNECT requests does not have a path, see https://httpwg.org/specs/rfc9110#CONNECT
 		// Populate uri with authority to build a proper request line
 		uri = authority
 	} else {
@@ -695,8 +694,10 @@ func (ctx *httpContext) OnHttpStreamDone() {
 	}
 }
 
-const noGRPCStream int32 = -1
-const defaultInterruptionStatusCode int = 403
+const (
+	noGRPCStream                  int32 = -1
+	defaultInterruptionStatusCode int   = 403
+)
 
 func (ctx *httpContext) handleInterruption(phase interruptionPhase, interruption *ctypes.Interruption) types.Action {
 	if ctx.interruptedAt.isInterrupted() {
@@ -790,7 +791,6 @@ func retrieveAddressInfo(logger debuglog.Logger, target string) (string, int) {
 			logger.Debug().
 				Err(err).
 				Msg(fmt.Sprintf("Failed to get %s port", target))
-
 		}
 	}
 	return targetIP, targetPort
